@@ -1,56 +1,78 @@
-cmake_minimum_required(VERSION 3.5)
-project (toccata VERSION 0.1.0 LANGUAGES CXX C)
-set (PROJECT_DESCRIPTION "A reasonable LV2 church organ")
+cmake_minimum_required(VERSION 3.19)
+project(toccata VERSION 0.1.0 LANGUAGES C CXX)
+set(PROJECT_DESCRIPTION "A reasonable LV2 church organ")
 
 # External configuration CMake scripts
-set (CMAKE_MODULE_PATH "${CMAKE_MODULE_PATH};${CMAKE_CURRENT_SOURCE_DIR}/cmake")
-include (ToccataConfig)
+list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
+include(ToccataConfig)
+include(LV2Config)
+include(CPM)
 
-set (LV2PLUGIN_PRJ_NAME "${PROJECT_NAME}_lv2")
+set(LV2PLUGIN_PRJ_NAME "${PROJECT_NAME}_lv2")
+set(LV2PLUGIN_BUNDLE_DIR "${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_NAME}.lv2")
 
-# Set the build directory as <build_dir>/lv2/<plugin_name>.lv2/
-set (PROJECT_BINARY_DIR "${PROJECT_BINARY_DIR}/${PROJECT_NAME}.lv2")
+# Fetch or locate libsfizz (statically linked by default; pass -DCPM_USE_LOCAL_PACKAGES=ON
+# to use a pre-installed sfizz CMake package instead)
+set(SFIZZ_GIT_TAG "develop" CACHE STRING "sfizz Git tag, branch, or commit to fetch via CPM")
+CPMAddPackage(
+    NAME sfizz
+    VERSION 1.2
+    GITHUB_REPOSITORY sfztools/sfizz
+    GIT_TAG "${SFIZZ_GIT_TAG}"
+    FIND_PACKAGE_ARGUMENTS "CONFIG"
+    EXCLUDE_FROM_ALL YES
+)
 
-# LV2 plugin specific settings
-include (LV2Config)
-
-# Keep non build turtle files in IDE
-set (LV2PLUGIN_TTL_SRC_FILES
+# Keep non-build turtle files in IDE
+set(LV2PLUGIN_TTL_SRC_FILES
     manifest.ttl.in
     ${PROJECT_NAME}.ttl.in
 )
-add_library (${LV2PLUGIN_PRJ_NAME} MODULE ${PROJECT_NAME}.c ${LV2PLUGIN_TTL_SRC_FILES})
-target_link_libraries (${LV2PLUGIN_PRJ_NAME} sfizz)
-target_include_directories (${LV2PLUGIN_PRJ_NAME} PRIVATE .)
+add_library(${LV2PLUGIN_PRJ_NAME} MODULE ${PROJECT_NAME}.c ${LV2PLUGIN_TTL_SRC_FILES})
+target_link_libraries(${LV2PLUGIN_PRJ_NAME} PRIVATE sfizz::static)
+target_include_directories(${LV2PLUGIN_PRJ_NAME} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+toccata_apply_compile_options(${LV2PLUGIN_PRJ_NAME})
 
-# Explicitely strip all symbols on Linux but lv2_descriptor()
-# MacOS linker does not support this apparently https://bugs.webkit.org/show_bug.cgi?id=144555
-if (${CMAKE_SYSTEM_NAME} MATCHES "Linux")
-    file(COPY lv2.version DESTINATION ${CMAKE_BINARY_DIR})
-    target_link_libraries(${LV2PLUGIN_PRJ_NAME} "-Wl,--version-script=lv2.version")
+# Explicitly hide all symbols except lv2_descriptor()
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_link_options(${LV2PLUGIN_PRJ_NAME} PRIVATE
+        "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/lv2.version"
+        "-Wl,--exclude-libs,ALL"
+    )
+    set_property(TARGET ${LV2PLUGIN_PRJ_NAME} APPEND PROPERTY
+        LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/lv2.version"
+    )
+elseif(APPLE)
+    target_link_options(${LV2PLUGIN_PRJ_NAME} PRIVATE
+        "-Wl,-exported_symbol,_lv2_descriptor"
+    )
 endif()
-if (MINGW)
-    set_target_properties (${LV2PLUGIN_PRJ_NAME} PROPERTIES LINK_FLAGS "-static")
+if(MINGW)
+    target_link_options(${LV2PLUGIN_PRJ_NAME} PRIVATE "-static")
 endif()
 
-# Remove the "lib" prefix, rename the target name and build it in the .lv build dir
-# <build_dir>/lv2/<plugin_name>_lv2.<ext> to
-# <build_dir>/lv2/<plugin_name>.lv2/<plugin_name>.<ext>
-set_target_properties (${LV2PLUGIN_PRJ_NAME} PROPERTIES PREFIX "")
-set_target_properties (${LV2PLUGIN_PRJ_NAME} PROPERTIES OUTPUT_NAME "${PROJECT_NAME}")
-set_target_properties (${LV2PLUGIN_PRJ_NAME} PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
+# Remove the "lib" prefix and place the plugin binary inside <build_dir>/<plugin_name>.lv2/
+set_target_properties(${LV2PLUGIN_PRJ_NAME} PROPERTIES
+    PREFIX ""
+    OUTPUT_NAME "${PROJECT_NAME}"
+    LIBRARY_OUTPUT_DIRECTORY "${LV2PLUGIN_BUNDLE_DIR}"
+)
+foreach(_cfg DEBUG RELEASE RELWITHDEBINFO MINSIZEREL)
+    set_target_properties(${LV2PLUGIN_PRJ_NAME} PROPERTIES
+        "LIBRARY_OUTPUT_DIRECTORY_${_cfg}" "${LV2PLUGIN_BUNDLE_DIR}"
+    )
+endforeach()
 
-# Generate *.ttl files from *.in sources,
-# create the destination directory if it doesn't exists and copy needed files
-file (MAKE_DIRECTORY ${PROJECT_BINARY_DIR})
-configure_file (manifest.ttl.in ${PROJECT_BINARY_DIR}/manifest.ttl)
-configure_file (modgui.ttl.in ${PROJECT_BINARY_DIR}/modgui.ttl)
-configure_file (${PROJECT_NAME}.ttl.in ${PROJECT_BINARY_DIR}/${PROJECT_NAME}.ttl)
-file(COPY instrument DESTINATION ${PROJECT_BINARY_DIR})
-file(COPY modgui DESTINATION ${PROJECT_BINARY_DIR})
+# Generate *.ttl files from *.in sources and copy bundle resources
+file(MAKE_DIRECTORY "${LV2PLUGIN_BUNDLE_DIR}")
+configure_file(manifest.ttl.in "${LV2PLUGIN_BUNDLE_DIR}/manifest.ttl" @ONLY)
+configure_file(modgui.ttl.in "${LV2PLUGIN_BUNDLE_DIR}/modgui.ttl" @ONLY)
+configure_file(${PROJECT_NAME}.ttl.in "${LV2PLUGIN_BUNDLE_DIR}/${PROJECT_NAME}.ttl" @ONLY)
+file(COPY instrument DESTINATION "${LV2PLUGIN_BUNDLE_DIR}")
+file(COPY modgui DESTINATION "${LV2PLUGIN_BUNDLE_DIR}")
 
 # Installation
-if (NOT MSVC)
-    install (DIRECTORY ${PROJECT_BINARY_DIR} DESTINATION ${LV2PLUGIN_INSTALL_DIR}
+if(NOT MSVC)
+    install(DIRECTORY "${LV2PLUGIN_BUNDLE_DIR}" DESTINATION "${LV2PLUGIN_INSTALL_DIR}"
         COMPONENT "lv2")
 endif()
